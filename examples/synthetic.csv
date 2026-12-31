@@ -1,0 +1,7 @@
+test,statistic,df1,df2,tail,reported_p,alpha,adjustment
+t,2.00,30,,two,0.027,0.05,none
+t,2.00,30,,two,0.055,0.05,none
+f,9.000,2,2,upper,0.100,0.05,none
+chi2,5.991,2,,upper,0.050,0.05,none
+z,-1.960,,,less,0.025,0.05,none
+t,2.00,30,,two,0.027,0.05,unknown
