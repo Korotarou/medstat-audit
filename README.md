@@ -1,4 +1,4 @@
-# MedStat Audit — version 0.1.0
+# MedStat Audit — version 0.2.0
 
 A small, offline Python CLI for checking whether a reported p-value is compatible with a **specified** t, z, chi-square, or F statistic. Designed for research manuscript preparation, not clinical decision-making. It neither reads clinical records nor calls an API. All examples are synthetic.
 
@@ -15,6 +15,16 @@ python -B -m unittest discover -s tests -v
 ```
 
 No package installation, account, or network connection. The example intentionally includes a decision-changing inconsistency and one unverified row, so the CLI returns exit status 1.
+
+## Paste-and-review desktop interface (optional)
+
+Run `python medstat_gui.py` on a computer with Python's Tkinter module and a graphical display. No package installation is required if Tkinter is already present. If import or display initialization fails, the program prints a CLI fallback; use the commands above. Tkinter is not always bundled with Python. The GUI data model has been tested; the actual desktop window and OS clipboard have not yet been verified on Windows/macOS/Linux.
+
+1. Use **Sample / 例** to try the synthetic data, or copy the eight-column header and numerical data from a spreadsheet or CSV and use **Paste / 貼付**. Do not paste patient information or confidential manuscript text. Format statistic cells as text to retain displayed precision (e.g. 2.00).
+2. Click **Audit / 照合**. The summary shows all rows and counts for decision errors, inconsistencies, rounding ambiguities, unverified and consistent. Review-only is enabled initially and hides consistent rows; clear it to see all results. Use the pagination buttons to navigate.
+3. **Save all / 全件CSV保存** saves every audited row, including consistent rows, into a new local CSV. It refuses to overwrite any existing file. A failed write may leave a partial new file; choose a different name for a retry. No raw input fields or free text are exported. The input text remains in memory during the session and may remain on your OS clipboard; it is not automatically saved or sent anywhere. Editing the input invalidates old results; cancellation discards the partial audit.
+
+The GUI accepts UTF-8 text pasted as comma-separated CSV or spreadsheet tab-separated TSV, with exactly the eight headers below (the CLI permits additional headers). Blank lines are skipped. It accepts at most 5,000 rows and 2 million characters per audit; use the CLI or smaller batches for larger inputs. The audit runs on a worker thread, supports cancellation between rows and displays up to 100 results per page. No real-time GUI/clipboard performance claim is made. The CLI and GUI use the same numerical function; file parsing and limits differ.
 
 ## Input
 
@@ -43,7 +53,7 @@ The report contains row number (data row starting at 1), status, point p estimat
 - rounding_ambiguous: possible p values touch or cross alpha; consult original full-precision output.
 - unverified: unsupported test, unknown adjustment, malformed input, missing degrees of freedom, numerical uncertainty, etc.
 
-Exit codes: 0 = all screened rows consistent; 1 = at least one row needs review; 2 = input/output validation failure. A file with only a header is rejected (exit 2); this is not evidence of verification.
+CLI exit codes: 0 = all screened rows consistent; 1 = at least one row needs review; 2 = input/output validation failure. A file with only a header is rejected (exit 2); this is not evidence of verification.
 
 ## Numerical basis and limitations
 
