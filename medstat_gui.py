@@ -1,236 +1,176 @@
-"""Offline paste-and-review UI for MedStat Audit. No runtime third-party dependencies."""
+"""Offline Tk client. No dependency installation, external service, or telemetry."""
 import csv
 from collections import Counter
-import io
 from pathlib import Path
 import queue
 import sys
 import threading
-from medstat_audit import FIELDS, OUTPUT, audit
-
-MAX_TEXT = 2_000_000
-MAX_GUI_ROWS = 5000
-PAGE_SIZE = 100
-STATUSES = ('decision_error','inconsistent','rounding_ambiguous','unverified','consistent')
-SAMPLE = """test,statistic,df1,df2,tail,reported_p,alpha,adjustment
+from medstat_audit import OUTPUT
+from medstat_workbench import (MAX_TEXT,MAX_GUI_ROWS,LOCATED,STATUSES,HELP,Screen,
+    InputError,records,prepare,original_rows,result_text)
+PAGE_SIZE=100
+SAMPLE="""test,statistic,df1,df2,tail,reported_p,alpha,adjustment
 t,2.00,30,,two,.027,.05,none
 t,2.00,30,,two,.055,.05,none
 z,1.96,,,two,.050,.05,none
 """
-
-class InputError(ValueError):
-    """Safe fixed error message, never raw input."""
-
 def parse_text(text):
-    """CSV or spreadsheet TSV; preserve written decimal precision."""
-    if len(text) > MAX_TEXT:
-        raise InputError("Input exceeds 2 million characters. Use smaller batches or CLI.")
-    text = text.removeprefix('\ufeff')
-    if not text.strip():
-        raise InputError("Paste a header and at least one data row.")
-    delim = '\t' if '\t' in text.splitlines()[0] else ','
-    try:
-        rows = csv.reader(io.StringIO(text, newline=''), delimiter=delim, strict=True)
-        headers = next(rows, [])
-        if len(headers) != len(FIELDS) or set(headers) != set(FIELDS):
-            raise InputError("Header must contain exactly the eight documented fields, once each.")
-        output = []
-        for values in rows:
-            if not values:
-                continue
-            if len(output) >= MAX_GUI_ROWS:
-                raise InputError("More than 5,000 data rows. Use smaller batches or CLI.")
-            output.append(dict(zip(headers, values)) if len(values)==len(headers) else None)
-    except csv.Error:
-        raise InputError("Malformed CSV/TSV. Check quoting or use the sample.") from None
-    if not output:
-        raise InputError("At least one data row is required.")
-    return output
-
-def audit_text(text, cancelled=lambda: False):
-    """Validate all rows before returning report; cancellation never returns partial data."""
-    rows = parse_text(text)
-    result = []
-    for n, row in enumerate(rows, 1):
-        if cancelled():
-            raise InputError("Audit cancelled; no results saved.")
-        data = audit(row) if row is not None else ('unverified','','','','malformed_csv_row')
-        result.append((n,*data))
-    if cancelled():
-        raise InputError("Audit cancelled; no results saved.")
-    return tuple(result)
-
+    return [r.fields for r in records(text,max_chars=MAX_TEXT,max_rows=MAX_GUI_ROWS)]
+def audit_text(text,cancelled=lambda:False):
+    return original_rows(prepare(text,cancelled,max_chars=MAX_TEXT,max_rows=MAX_GUI_ROWS))
 def summary(rows):
-    counts = Counter(r[1] for r in rows)
-    return {s: counts[s] for s in STATUSES}
-
-def visible_rows(rows, review_only):
+    counts=Counter(r[1] for r in rows)
+    return {s:counts[s] for s in STATUSES}
+def visible_rows(rows,review_only):
     return tuple(r for r in rows if not review_only or r[1]!='consistent')
+def save_new_report(path,rows):
+    if not rows:raise InputError("No results to save.")
+    with Path(path).open('x',encoding='utf-8',newline='') as fh:
+        writer=csv.writer(fh,lineterminator='\n');writer.writerow(OUTPUT);writer.writerows(rows)
+def write_new(path,txt):
+    with Path(path).open('x',encoding='utf-8',newline='') as f:f.write(txt)
 
-def save_new_report(path, rows):
-    """Export only fixed engine output, not source fields; exclusive create."""
-    if not rows:
-        raise InputError("No results to save.")
-    path = Path(path)
-    with path.open('x', encoding='utf-8', newline='') as fh:
-        writer = csv.writer(fh, lineterminator='\n')
-        writer.writerow(OUTPUT)
-        writer.writerows(rows)
+class Controller:
+    """One tested path for every clipboard and save action."""
+    def __init__(self):self.screen=Screen();self.running=False
+    def reset(self):self.screen.clear()
+    def invalidate(self):self.reset()
+    def export(self,mode,operation,send):
+        if self.running:raise InputError("照合中は結果を出力できません。")
+        rows=self.screen.scope(mode)
+        if not rows:raise InputError("対象は0件です。")
+        label="全件（絞り込み前）" if mode=="all" else "表示対象（全ページ）"
+        send(result_text(rows,'\t' if operation=='copy' else ','))
+        return f"{label} {len(rows)}件を"+("コピーしました。" if operation=='copy' else "新しい結果CSVに保存しました。")
+    def copy_input(self,raw,send):
+        if self.running or not raw:raise InputError("コピーできる入力がありません。")
+        send(raw);return f"入力欄の全文（{len(raw)}文字）をコピーしました。"
 
 def main():
     try:
         import tkinter as tk
-        from tkinter import ttk, filedialog, messagebox
-        root = tk.Tk()
-    except (ImportError, RuntimeError, OSError):
-        print("Tkinter unavailable; use python medstat_audit.py INPUT.csv", file=sys.stderr)
-        return 2
+        from tkinter import ttk,filedialog,messagebox
+        root=tk.Tk()
     except Exception:
-        print("Graphical display unavailable; use python medstat_audit.py INPUT.csv", file=sys.stderr)
-        return 2
-
-    root.title("MedStat Audit 0.2 | 統計整合性チェック")
-    root.geometry("1120x760")
-    root.minsize(720, 550)
-    root.columnconfigure(0, weight=1)
-    root.rowconfigure(2, weight=1)
-    root.rowconfigure(5, weight=2)
-    ttk.Label(root,text="Paste the eight-column CSV/TSV | CSV・表計算から貼り付け",font=("TkDefaultFont",13,"bold")).grid(row=0,column=0,sticky="w",padx=10,pady=6)
-    ttk.Label(root,text="Use synthetic or authorized numerical values only. No patient or identifying data. / 数値のみ・患者情報不可").grid(row=1,column=0,sticky="w",padx=10)
-    panel=ttk.Frame(root);panel.grid(row=2,column=0,sticky="nsew",padx=10,pady=5)
+        print("Tk/display unavailable; use python medstat_audit.py INPUT.csv",file=sys.stderr);return 2
+    root.title("MedStat Audit 0.3.0-rc.1 | 統計整合性チェック")
+    root.geometry("1100x740");root.minsize(700,530)
+    root.columnconfigure(0,weight=1);root.rowconfigure(2,weight=1);root.rowconfigure(6,weight=2)
+    ctrl=Controller();screen=ctrl.screen;stop=threading.Event();jobs=queue.Queue()
+    ttk.Label(root,text="統計整合性チェック　｜　元の8列CSV・TSVを入力",font=("TkDefaultFont",13,"bold")).grid(row=0,column=0,sticky="w",padx=10,pady=4)
+    ttk.Label(root,text="原報告の 2.00 を 2 に変えない・0を補わない。架空または利用許可のある数値のみ。患者情報は入力不可。",wraplength=690).grid(row=1,column=0,sticky="w",padx=10)
+    panel=ttk.Frame(root);panel.grid(row=2,column=0,sticky="nsew",padx=10,pady=3)
     panel.columnconfigure(0,weight=1);panel.rowconfigure(0,weight=1)
-    inp=tk.Text(panel,wrap="none",undo=True,maxundo=20,height=6)
+    inp=tk.Text(panel,wrap="none",undo=True,maxundo=20,height=5)
     inp.grid(row=0,column=0,sticky="nsew")
-    v=ttk.Scrollbar(panel,orient="vertical",command=inp.yview);v.grid(row=0,column=1,sticky="ns")
-    h=ttk.Scrollbar(panel,orient="horizontal",command=inp.xview);h.grid(row=1,column=0,sticky="ew")
-    inp.configure(yscrollcommand=v.set,xscrollcommand=h.set)
-    toolbar=ttk.Frame(root);toolbar.grid(row=3,column=0,sticky="ew",padx=10)
-    status=tk.StringVar(value="Ready / 準備完了")
-    ttk.Label(root,textvariable=status,wraplength=1000).grid(row=4,column=0,sticky="w",padx=10,pady=5)
-    results_panel=ttk.Frame(root);results_panel.grid(row=5,column=0,sticky="nsew",padx=10)
-    results_panel.columnconfigure(0,weight=1);results_panel.rowconfigure(0,weight=1)
-    tree=ttk.Treeview(results_panel,columns=OUTPUT,show="headings")
-    widths=(50,145,115,130,130,310)
-    for name,width in zip(OUTPUT,widths):
-        tree.heading(name,text=name);tree.column(name,width=width,minwidth=45,stretch=True)
+    for orient,row,col,stick,cmd,opt in [('vertical',0,1,'ns',inp.yview,'yscrollcommand'),('horizontal',1,0,'ew',inp.xview,'xscrollcommand')]:
+        w=ttk.Scrollbar(panel,orient=orient,command=cmd);w.grid(row=row,column=col,sticky=stick);inp.configure(**{opt:w.set})
+    tb=ttk.Frame(root);tb.grid(row=3,column=0,sticky="w",padx=10)
+    info=tk.StringVar(value="準備完了");counts=tk.StringVar();paging=tk.StringVar();review=tk.BooleanVar(value=True)
+    ttk.Label(root,textvariable=info,wraplength=680).grid(row=4,column=0,sticky="w",padx=10,pady=3)
+    ttk.Label(root,textvariable=counts,wraplength=680).grid(row=5,column=0,sticky="w",padx=10)
+    rp=ttk.Frame(root);rp.grid(row=6,column=0,sticky="nsew",padx=10,pady=3);rp.rowconfigure(0,weight=1);rp.columnconfigure(0,weight=1)
+    tree=ttk.Treeview(rp,columns=LOCATED,show="headings",selectmode="extended")
+    for name,width in zip(LOCATED,(48,76,88,134,98,110,110,272)):
+        tree.heading(name,text=name);tree.column(name,width=width,minwidth=44)
     tree.grid(row=0,column=0,sticky="nsew")
-    sy=ttk.Scrollbar(results_panel,orient="vertical",command=tree.yview);sy.grid(row=0,column=1,sticky="ns")
-    sx=ttk.Scrollbar(results_panel,orient="horizontal",command=tree.xview);sx.grid(row=1,column=0,sticky="ew")
-    tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
-    for s,color in [('decision_error','#ffe2e0'),('inconsistent','#fff1d3'),('rounding_ambiguous','#fff8c8'),('unverified','#e8eef8')]:
-        tree.tag_configure(s,background=color)
-    bottom=ttk.Frame(root);bottom.grid(row=6,column=0,sticky="ew",padx=10,pady=5)
-    ttk.Label(root,text="Screening only. Check original analysis; not clinical or misconduct judgment. / 原解析で要確認",wraplength=1000).grid(row=7,column=0,sticky="w",padx=10,pady=5)
-    result=()
-    review=tk.BooleanVar(value=True)
-    page=tk.IntVar(value=0)
-    page_label=tk.StringVar(value="0 / 0")
-    running=False
-    stop=threading.Event()
-    jobs=queue.Queue()
-
-    def redraw():
-        shown=visible_rows(result,review.get())
-        pages=max(1,(len(shown)+PAGE_SIZE-1)//PAGE_SIZE)
-        page.set(max(0,min(page.get(),pages-1)))
-        tree.delete(*tree.get_children())
-        for r in shown[page.get()*PAGE_SIZE:(page.get()+1)*PAGE_SIZE]:
-            tree.insert("",tk.END,values=r,tags=(r[1],))
-        page_label.set(f"{page.get()+1 if shown else 0}/{pages if shown else 0} · {len(shown)} rows")
-        save_button.configure(state="normal" if result and not running else "disabled")
-        prev.configure(state="normal" if page.get()>0 else "disabled")
-        next_btn.configure(state="normal" if page.get()+1<pages else "disabled")
-
-    def invalidate():
-        nonlocal result
-        result=();page.set(0);redraw()
-
+    for orient,row,col,stick,cmd,opt in [('vertical',0,1,'ns',tree.yview,'yscrollcommand'),('horizontal',1,0,'ew',tree.xview,'xscrollcommand')]:
+        w=ttk.Scrollbar(rp,orient=orient,command=cmd);w.grid(row=row,column=col,sticky=stick);tree.configure(**{opt:w.set})
+    for s,c in [('decision_error','#ffe2e0'),('inconsistent','#fff1d3'),('rounding_ambiguous','#fff8c8'),('unverified','#e8eef8')]:tree.tag_configure(s,background=c)
+    nav=ttk.Frame(root);nav.grid(row=7,column=0,sticky='w',padx=10)
+    outputs=ttk.Frame(root);outputs.grid(row=8,column=0,sticky='w',padx=10,pady=5)
+    ttk.Label(root,text="表示対象＝絞り込み後の全ページ。結果CSVでは再判定できません。判定は原解析で確認してください。",wraplength=680).grid(row=9,column=0,sticky="w",padx=10,pady=2)
+    def get():return inp.get('1.0','end-1c')
+    def button(parent,title,cb):
+        b=ttk.Button(parent,text=title,command=cb);b.pack(side='left',padx=2);return b
+    def update_ui():
+        view=screen.scope('view');pages=(len(view)+PAGE_SIZE-1)//PAGE_SIZE
+        screen.page=min(max(0,screen.page),max(0,pages-1));i=screen.page*PAGE_SIZE
+        for item in tree.get_children():tree.delete(item)
+        for r in view[i:i+PAGE_SIZE]:tree.insert('',tk.END,values=r,tags=(r[3],))
+        tree.yview_moveto(0.0)
+        paging.set(f"{screen.page+1 if pages else 0}/{pages}ページ")
+        counts.set(screen.summary)
+        for b,label,mode in output_buttons:
+            count=len(screen.scope(mode))
+            b.configure(text=f"{label} ({count})",state='normal' if count and not ctrl.running else 'disabled')
+        selected_button.configure(state='normal' if tree.selection() and not ctrl.running else 'disabled')
+        prev.configure(state='normal' if screen.page else 'disabled')
+        nxt.configure(state='normal' if screen.page+1<pages else 'disabled')
+        for b in inputs:b.configure(state='disabled' if ctrl.running else 'normal')
+        cancel.configure(state='normal' if ctrl.running else 'disabled')
+    def clear_results(msg):
+        ctrl.invalidate();info.set(msg);update_ui()
     def changed(_=None):
         if inp.edit_modified():
             inp.edit_modified(False)
-            if not running:
-                invalidate();status.set("Input changed; run again. / 再監査してください")
-
-    def replace(text):
-        inp.delete("1.0","end");inp.insert("1.0",text)
-        inp.edit_reset();inp.edit_modified(False);invalidate()
-
-    def paste(_=None):
-        if running:return "break"
+            if not ctrl.running:clear_results("入力が変わりました。再照合してください。")
+    def replace(raw,msg):
+        inp.delete('1.0','end');inp.insert('1.0',raw);inp.edit_reset();inp.edit_modified(False);clear_results(msg)
+    def clip(s):root.clipboard_clear();root.clipboard_append(s)
+    def copy_selected(_=None):
+        chosen={int(tree.set(i,LOCATED[0])) for i in tree.selection()}
+        if ctrl.running or not chosen:
+            info.set("コピーする結果行を選択してください。");return "break"
         try:
-            s=root.clipboard_get()
-        except tk.TclError:
-            status.set("Clipboard text unavailable. / 貼り付け不可");return "break"
-        current=inp.get("1.0","end-1c")
-        try: selected=inp.get("sel.first","sel.last")
-        except tk.TclError:selected=""
-        if len(current)-len(selected)+len(s)>MAX_TEXT:
-            status.set("Clipboard exceeds input limit. / 入力上限超過");return "break"
-        if selected:inp.delete("sel.first","sel.last")
-        inp.insert("insert",s);invalidate()
+            rows=tuple(r for r in screen.scope("view") if r[0] in chosen)
+            clip(result_text(rows,"\t"));info.set(f"選択した結果 {len(rows)}件をコピーしました。")
+        except tk.TclError:info.set("選択行をコピーできませんでした。")
         return "break"
-
+    def copy_input():
+        try:info.set(ctrl.copy_input(get(),clip))
+        except (InputError,tk.TclError):info.set("入力全文をコピーできませんでした。")
+    def paste(_=None):
+        if ctrl.running:return 'break'
+        try:s=root.clipboard_get()
+        except tk.TclError:info.set("クリップボードにテキストがありません。");return 'break'
+        try:selected=inp.get('sel.first','sel.last')
+        except tk.TclError:selected=''
+        if len(get())-len(selected)+len(s)>MAX_TEXT:info.set("入力上限を超えています。");return 'break'
+        if selected:inp.delete('sel.first','sel.last')
+        inp.insert('insert',s);clear_results("貼り付けました。照合してください。");return 'break'
     def launch():
-        nonlocal running
-        if running:return
-        invalidate()
-        s=inp.get("1.0","end-1c")
-        if len(s)>MAX_TEXT:
-            status.set("Input exceeds limit. / 入力上限超過");return
-        running=True;stop.clear()
-        inp.configure(state="disabled")
-        for b in (sample_button,paste_button,clear_button,audit_button):b.configure(state="disabled")
-        cancel_button.configure(state="normal")
-        status.set("Checking… / 照合中")
-        def work():
-            try:jobs.put((audit_text(s,stop.is_set), None))
+        if ctrl.running:return
+        raw=get()
+        if len(raw)>MAX_TEXT:clear_results("入力上限を超えています。");return
+        ctrl.running=True;stop.clear();inp.configure(state='disabled');clear_results("照合中…")
+        def worker():
+            try:jobs.put((prepare(raw,stop.is_set),None))
             except InputError as e:jobs.put(((),str(e)))
-            except Exception:jobs.put(((),"Audit failed; no results saved."))
-        threading.Thread(target=work,daemon=True).start()
-        root.after(50,poll)
-
+            except Exception:jobs.put(((),"照合できませんでした。結果は保存されていません。"))
+        threading.Thread(target=worker,daemon=True).start();root.after(50,poll)
     def poll():
-        nonlocal running,result
-        try: data,error=jobs.get_nowait()
-        except queue.Empty:
-            root.after(50,poll);return
-        if stop.is_set():data,error=(),"Audit cancelled; no results saved."
-        running=False;result=data;page.set(0)
-        inp.configure(state="normal")
-        for b in (sample_button,paste_button,clear_button,audit_button):b.configure(state="normal")
-        cancel_button.configure(state="disabled")
-        if error:status.set(error)
-        else:
-            counts=summary(result)
-            status.set(f"Total / 全 {len(result)} · Review / 要確認 {len(result)-counts['consistent']} | "+' · '.join(f"{k}: {v}" for k,v in counts.items()))
-        redraw()
-    def save():
-        if running or not result:return
-        path=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV","*.csv")],title="Save ALL results as a new file")
-        if not path:return
+        try:rows,error=jobs.get_nowait()
+        except queue.Empty:root.after(50,poll);return
+        if stop.is_set():rows,error=(),"照合を中断しました。"
+        ctrl.running=False;inp.configure(state='normal');screen.accept(rows)
+        info.set(error or "照合が完了しました。要確認は原報告と照合してください。");update_ui()
+    def export(mode,op):
+        if ctrl.running or not screen.scope(mode):return
+        label="全件" if mode=='all' else "表示対象（全ページ）"
         try:
-            save_new_report(path,result)
-            messagebox.showinfo("Saved / 保存","All audit rows saved to a new CSV. / 全件保存")
-        except (OSError,InputError):
-            messagebox.showerror("Not saved / 保存不可","Existing files are never overwritten. A partial new file may remain after an I/O error; choose a different name. / 上書き不可。失敗時は新規の不完全ファイルが残る場合あり。別名で再実行。")
+            if op=='save':
+                path=filedialog.asksaveasfilename(title=f"{label} {len(screen.scope(mode))}件を新規CSVに保存",defaultextension=".csv",filetypes=[("CSV","*.csv")])
+                if not path:info.set("保存をキャンセルしました。");return
+                send=lambda s:write_new(path,s)
+            else:send=clip
+            info.set(ctrl.export(mode,op,send))
+        except (OSError,InputError,tk.TclError):
+            info.set("保存またはコピーは完了しませんでした。既存ファイルは上書きしません。保存失敗時は別名で再試行してください。")
+    def change_filter():
+        screen.review=bool(review.get());screen.page=0;update_ui()
+    def turn(step):screen.page+=step;update_ui()
+    inp.bind('<<Modified>>',changed);inp.bind('<<Paste>>',paste);inp.bind('<Control-v>',paste)
+    inputs=[button(tb,'例',lambda:replace(SAMPLE,'例を読み込みました。')),button(tb,'貼付',paste),button(tb,'入力全文をコピー',copy_input),button(tb,'Clear / 消去',lambda:replace('','入力と結果を消去しました。')),button(tb,'Audit / 照合',launch)]
+    cancel=button(tb,'中断',stop.set);button(tb,'使い方',lambda:messagebox.showinfo("使い方｜入力の精度と出力の範囲",HELP))
+    ttk.Checkbutton(nav,text="要確認のみ",variable=review,command=change_filter).pack(side='left')
+    prev=button(nav,'◀',lambda:turn(-1));ttk.Label(nav,textvariable=paging).pack(side='left');nxt=button(nav,'▶',lambda:turn(1))
+    selected_button=button(nav,'選択行をコピー (Ctrl+C)',copy_selected)
+    tree.bind('<<TreeviewSelect>>',lambda _:selected_button.configure(state='normal' if tree.selection() and not ctrl.running else 'disabled'))
+    tree.bind('<Control-c>',copy_selected)
+    output_buttons=[]
+    for name,mode,op in [('表示対象をコピー','view','copy'),('全件をコピー','all','copy'),('表示対象を保存','view','save'),('全件を保存','all','save')]:
+        output_buttons.append((button(outputs,name,lambda m=mode,o=op:export(m,o)),name,mode))
+    replace(SAMPLE,"例を表示中。元の8列の数値で照合できます。");root.protocol("WM_DELETE_WINDOW",lambda:(stop.set(),root.destroy()));root.mainloop();return 0
 
-    inp.bind("<<Modified>>",changed)
-    inp.bind("<<Paste>>",paste)
-    inp.bind("<Control-v>",paste)
-    sample_button=ttk.Button(toolbar,text="Sample / 例",command=lambda:replace(SAMPLE));sample_button.pack(side="left",padx=2)
-    paste_button=ttk.Button(toolbar,text="Paste / 貼付",command=paste);paste_button.pack(side="left",padx=2)
-    clear_button=ttk.Button(toolbar,text="Clear / 消去",command=lambda:replace(""));clear_button.pack(side="left",padx=2)
-    audit_button=ttk.Button(toolbar,text="Audit / 照合",command=launch);audit_button.pack(side="left",padx=2)
-    cancel_button=ttk.Button(toolbar,text="Cancel / 中断",command=stop.set,state="disabled");cancel_button.pack(side="left",padx=2)
-    ttk.Checkbutton(bottom,text="Review only / 要確認のみ",variable=review,command=lambda:(page.set(0),redraw())).pack(side="left")
-    prev=ttk.Button(bottom,text="◀",command=lambda:(page.set(page.get()-1),redraw()));prev.pack(side="left")
-    ttk.Label(bottom,textvariable=page_label).pack(side="left",padx=4)
-    next_btn=ttk.Button(bottom,text="▶",command=lambda:(page.set(page.get()+1),redraw()));next_btn.pack(side="left")
-    save_button=ttk.Button(bottom,text="Save all / 全件CSV保存",command=save,state="disabled");save_button.pack(side="right")
-    replace(SAMPLE)
-    root.protocol("WM_DELETE_WINDOW",lambda:(stop.set(),root.destroy()))
-    root.mainloop()
-    return 0
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__=='__main__':raise SystemExit(main())

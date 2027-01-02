@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-VERSION = "0.2.0"
+VERSION = "0.3.0-rc.1"
 EPS = 3e-14
 TINY = 1e-300
 MAX_ITER = 10000

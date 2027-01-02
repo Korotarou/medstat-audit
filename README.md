@@ -1,4 +1,6 @@
-# MedStat Audit — version 0.2.0
+# MedStat Audit — version 0.3.0-rc.1
+
+**Release candidate.**
 
 A small, offline Python CLI for checking whether a reported p-value is compatible with a **specified** t, z, chi-square, or F statistic. Designed for research manuscript preparation, not clinical decision-making. It neither reads clinical records nor calls an API. All examples are synthetic.
 
@@ -18,13 +20,21 @@ No package installation, account, or network connection. The example intentional
 
 ## Paste-and-review desktop interface (optional)
 
-Run `python medstat_gui.py` on a computer with Python's Tkinter module and a graphical display. No package installation is required if Tkinter is already present. If import or display initialization fails, the program prints a CLI fallback; use the commands above. Tkinter is not always bundled with Python. The GUI data model has been tested; the actual desktop window and OS clipboard have not yet been verified on Windows/macOS/Linux.
+Run python medstat_gui.py on a computer with an existing Python Tkinter module and desktop environment. If unavailable, use the CLI above. Controls are primarily Japanese.
 
-1. Use **Sample / 例** to try the synthetic data, or copy the eight-column header and numerical data from a spreadsheet or CSV and use **Paste / 貼付**. Do not paste patient information or confidential manuscript text. Format statistic cells as text to retain displayed precision (e.g. 2.00).
-2. Click **Audit / 照合**. The summary shows all rows and counts for decision errors, inconsistencies, rounding ambiguities, unverified and consistent. Review-only is enabled initially and hides consistent rows; clear it to see all results. Use the pagination buttons to navigate.
-3. **Save all / 全件CSV保存** saves every audited row, including consistent rows, into a new local CSV. It refuses to overwrite any existing file. A failed write may leave a partial new file; choose a different name for a retry. No raw input fields or free text are exported. The input text remains in memory during the session and may remain on your OS clipboard; it is not automatically saved or sent anywhere. Editing the input invalidates old results; cancellation discards the partial audit.
+1. Sample / 例 or Paste / 貼付: supply the original eight input columns and preserve printed precision. Use synthetic or authorized numerical values only; do not insert personal, patient or confidential text.
+2. Audit / 照合 calculates the results. Review only / 要確認のみ initially hides consistent rows; clear it to see all. Pages contain up to 100 result rows.
+3. 入力全文をコピー copies the entire input. 選択行をコピー copies selected result rows (Ctrl+C in the result table is bound to this function). 表示対象をコピー copies all results matching the current filter across every page; 全件をコピー copies every result before filtering. The results are TSV with headers.
+4. 表示対象を保存 saves filter-matching rows; 全件を保存 saves every result. Each writes a new CSV only. Buttons and completion messages show scope and count. A failed write may leave a partial new file; retry under a different name.
+5. Clear / 消去 resets input, results, counts and page. Any input change invalidates previous results; cancellation discards partial results. Saved files and clipboard history are not deleted.
 
-The GUI accepts UTF-8 text pasted as comma-separated CSV or spreadsheet tab-separated TSV, with exactly the eight headers below (the CLI permits additional headers). Blank lines are skipped. It accepts at most 5,000 rows and 2 million characters per audit; use the CLI or smaller batches for larger inputs. The audit runs on a worker thread, supports cancellation between rows and displays up to 100 results per page. No real-time GUI/clipboard performance claim is made. The CLI and GUI use the same numerical function; file parsing and limits differ.
+A result report is NOT an input file. For re-audit, retain the original eight-field CSV/TSV. Never infer source values from reports. Preserve the source number exactly: 2.00 and 2 yield the same central p estimate but different rounding bounds and potentially different statuses. Use text cells or a plain text editor; do not add zeros without the source precision.
+
+The GUI accepts CSV/TSV (eight headers once each, any order), standard quoted fields, doubled quotes, quoted separators, quoted newlines and empty fields. Completely empty lines are not records. A wrong number of fields is unverified; quoted "30,0" is one field but is not a supported numeric value. Unclosed quotes reject the input. This does not cover every CSV dialect. Limits are 5,000 data records and 2 million characters. GUI exports add source_line and source_end_line (1-based physical start/end line of pasted text, header at line 1) to the previous row/status/p-value/rounding bounds/reason fields. CLI and prior Python APIs retain six fields.
+
+Explicit Copy input puts the original text on the OS clipboard, which may be retained or synced; never include sensitive information. No telemetry or automatic save.
+
+Preview verification: see Validation. The prior 21 tests plus 16 new workflow regressions passed; hidden Tk controls were exercised in the precursor with mock clipboard and file chooser. Visible layout, native clipboard/keyboard and file dialog behavior remain unverified.
 
 ## Input
 
@@ -45,7 +55,7 @@ df values are interpreted as exact for this calculation. If a displayed Welch df
 
 ## Results
 
-The report contains row number (data row starting at 1), status, point p estimate, p interval from statistic rounding, and a fixed reason code. No input identifiers/free text are echoed. It will not overwrite an existing output or the input.
+The CLI report contains row number (data row starting at 1), status, point p estimate, p interval from statistic rounding, and a fixed reason code. No input identifiers/free text are echoed. It will not overwrite an existing output or the input.
 
 - consistent: the p intervals overlap; **not** proof the paper, method, or analysis is valid.
 - inconsistent: the intervals have no overlap beyond numerical tolerance.

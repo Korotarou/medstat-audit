@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0-rc.1
+
+- Reset counts/results/page on Clear and input edits.
+- Scope and count for input/selected/filtered/all copying; filtered and all-result CSV saves.
+- Distinguish input and result reports; explain why 2.00 and 2 can differ in rounding assessment.
+- Add physical source line span to GUI output; existing CLI and Python helper APIs keep six fields.
+- 16 synthetic regressions added; previous 21 retained. Numerical algorithms unchanged. Native clipboard, visible GUI and native dialog are not yet verified.
+
+
 ## 0.2.0
 
 - Added optional bilingual (English/Japanese controls) offline Tkinter paste-and-review interface for CSV and spreadsheet TSV. The original statistical engine is unchanged.
